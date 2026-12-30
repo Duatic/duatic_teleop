@@ -21,6 +21,34 @@
 # NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+from sensor_msgs.msg import Joy
 
-def test_dummy():
-    assert True
+from duatic_teleop_gamepad.gamepad_node import GamepadNode
+from duatic_teleop_gamepad.platform_drive import PlatformDrive
+
+
+class ProdGamepad(GamepadNode):
+    """Turns joy messages into velocity commands for the mobile base and does nothing else."""
+
+    def __init__(self) -> None:
+        """Set up the base drive."""
+        super().__init__()
+        self.platform_drive = PlatformDrive(self, self.axis_mapping)
+        self.get_logger().info("Gamepad ready in prod mode: hold the deadman button to drive.")
+
+    def update(self, msg: Joy, deadman_changed: bool) -> None:
+        """
+        Command the base while the deadman is held, and standstill once on press and release.
+
+        :param msg: Latest gamepad state.
+        :param deadman_changed: Whether the deadman was just pressed or released.
+        """
+        if deadman_changed:
+            self.platform_drive.reset()
+        if self.deadman_active:
+            self.platform_drive.process_input(msg)
+
+    def stop(self) -> None:
+        """Command standstill if the deadman is held."""
+        if self.deadman_active:
+            self.platform_drive.reset()

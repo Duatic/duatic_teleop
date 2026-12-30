@@ -3,13 +3,22 @@
 `duatic_teleop_gamepad` maps a standard gamepad (Xbox- or PS4/PS5-style) to teleoperation of a
 Duatic robot: driving a mobile base, jogging an arm in joint space, freedrive, and gripper control.
 
-Which of these are actually available at runtime depends on the robot's morphology — a
+It runs in one of two modes, chosen when it starts:
+
+| Mode | What it does |
+| --- | --- |
+| `prod` (default) | Drives the mobile base. It never switches controllers, so it is safe to use next to the Duatic UI, which starts it in this mode. |
+| `debug` | Everything described below, controller switching included. Made for working on a robot without the UI: the UI does not know what it switches. |
+
+In `debug` mode, which functions are actually available at runtime depends on the robot's morphology: a
 `mobile_manipulator` gets all of them, a `single_arm` or `multi_arm` robot gets manipulation and
 freedrive only, a `mobile_base` gets driving only.
 
 ```{danger}
 The deadman switch is the primary safety mechanism. Motion is only ever commanded while it is
-held down; releasing it — or the robot entering freeze/E-Stop — immediately stops all motion.
+held down; releasing it or losing the gamepad immediately stops all motion. In `debug` mode, so does
+the robot entering freeze/E-Stop. In `prod` mode the node does not know whether the robot is frozen:
+release the deadman switch before lifting a freeze/E-Stop.
 Always keep a clear path to release the deadman switch while teleoperating.
 ```
 
@@ -27,14 +36,20 @@ Start the joystick driver and the gamepad interface:
 
 ```bash
 ros2 run joy joy_node
-ros2 run duatic_teleop_gamepad gamepad_interface
+ros2 run duatic_teleop_gamepad gamepad_interface                # prod
+ros2 run duatic_teleop_gamepad gamepad_interface --mode debug
 ```
 
-On startup the node waits for the robot to be discoverable, inspects which ros2_control
+In `debug` mode the node waits on startup for the robot to be discoverable, inspects which ros2_control
 controllers are actually running, and enables only the high-level controllers whose
 requirements are met.
 
+Both modes publish the base velocity on `cmd_vel_smoothed`, which something has to forward to the base
+controller's `cmd_vel`, such as the collision monitor of the DuaRover navigation.
+
 ## Controls
+
+`prod` mode has the dead man switch and the sticks of [Platform Drive](#available-controllers) only.
 
 | Input | Function |
 | --- | --- |
