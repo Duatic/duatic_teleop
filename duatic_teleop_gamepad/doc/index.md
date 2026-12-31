@@ -27,7 +27,16 @@ Start the joystick driver and the gamepad interface:
 
 ```bash
 ros2 run joy joy_node
-ros2 run duatic_teleop_gamepad gamepad_interface
+ros2 run duatic_teleop_gamepad gamepad_interface --robot duarover
+```
+
+`--robot` is `dxtr`, `duatorso`, `duarover` or `dynaarm`. On `dxtr` the gamepad only drives the base:
+the dead man switch and the sticks of Platform Drive work, and no controller is ever switched. Add
+`--debug` to get everything described on this page there too.
+
+```{warning}
+Without `--debug`, the node does not know whether a DXTR is frozen. Release the dead man switch before
+lifting a freeze/E-Stop, or the base moves at once.
 ```
 
 On startup the node waits for the robot to be discoverable, inspects which ros2_control

@@ -23,34 +23,27 @@
 # NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-import os
-import threading
-import yaml
 import argparse
-from ament_index_python.packages import get_package_share_directory
 import rclpy
-from rclpy.node import Node
 from rclpy.experimental.events_executor import EventsExecutor
 
 from std_msgs.msg import Bool
-from sensor_msgs.msg import Joy
 
+from duatic_teleop_gamepad.base_only_gamepad import BaseOnlyGamepad
 from duatic_teleop_gamepad.controller_manager import ControllerManager
+from duatic_teleop_gamepad.gamepad_node import GamepadNode
 from duatic_teleop_gamepad.utils.gamepad_feedback import GamepadFeedback
 from duatic_helpers.duatic_robots_helper import DuaticRobotsHelper
 
 
-class GamepadInterface(Node):
-    """Processes joystick input"""
+class GamepadInterface(GamepadNode):
+    """Offers every function the robot's controllers allow, and switches between them."""
 
     def __init__(self):
-        super().__init__("gamepad_interface")
+        super().__init__()
 
-        self.latest_joy_msg = None
-        self.joy_lock = threading.Lock()
         self.last_menu_button_state = 0
         self.move_command_active = False  # Track if move_home or move_sleep was executed
-        self.deadman_active = False  # Track deadman switch state
         self.last_deadman_state = False  # Track previous deadman state for edge detection
         self.last_freeze_state = False  # Track previous freeze state for edge detection
 
@@ -58,24 +51,7 @@ class GamepadInterface(Node):
         self.move_home_pub = self.create_publisher(Bool, "move_home", 10)
         self.move_sleep_pub = self.create_publisher(Bool, "move_sleep", 10)
 
-        # Subscribers
-        self.create_subscription(Joy, "joy", self.joy_callback, 10)
-
-        # Load gamepad mappings from YAML
-        config_path = os.path.join(
-            get_package_share_directory("duatic_teleop_gamepad"),
-            "config",
-            "gamepad_config.yaml",
-        )
-        with open(config_path) as file:
-            config = yaml.safe_load(file)["gamepad_node"]["ros__parameters"]
-
-        # Load configurations
-        self.button_mapping = config["button_mapping"]
-        self.axis_mapping = config["axis_mapping"]
-        self.dpad_mapping = config.get("dpad_mapping", {})
         self.last_dpad_state = {"x": 0.0, "y": 0.0, "buttons": {}}
-        self.get_logger().info(f"Loaded gamepad config: {self.button_mapping}, {self.axis_mapping}")
 
         self.duatic_robots_helper = DuaticRobotsHelper(self)
         self.duatic_robots_helper.wait_for_robot()
@@ -96,22 +72,6 @@ class GamepadInterface(Node):
             f"Gamepad Interface Initialized "
             f"(joy: {1.0 / self.dt:.0f} Hz, JTC: {1.0 / self.dt_fast:.0f} Hz)."
         )
-
-    def _button(self, msg, name, default=0):
-        """Safely read a mapped button value, returning default if out of range.
-
-        Guards against gamepads that report fewer buttons than the config maps,
-        which would otherwise raise IndexError and kill the teleop callback.
-        """
-        idx = self.button_mapping.get(name)
-        if idx is None or idx >= len(msg.buttons):
-            return default
-        return msg.buttons[idx]
-
-    def joy_callback(self, msg: Joy):
-        """Store latest joystick message."""
-        with self.joy_lock:
-            self.latest_joy_msg = msg
 
     def process_joy_input(self):
         """Process latest joystick input."""
@@ -302,10 +262,17 @@ class GamepadInterface(Node):
 def main(args=None):
 
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--robot", required=True, choices=["dxtr", "duatorso", "duarover", "dynaarm"]
+    )
+    parser.add_argument("--debug", action="store_true", help="on dxtr, do more than drive the base")
     parsed_args, unknown = parser.parse_known_args()  # ← ignore ROS args
 
     rclpy.init(args=unknown)  # ← pass remaining args to rclpy
-    node = GamepadInterface()
+    if parsed_args.robot == "dxtr" and not parsed_args.debug:
+        node = BaseOnlyGamepad()
+    else:
+        node = GamepadInterface()
 
     # Event-driven executor: avoids the SingleThreadedExecutor rebuilding the full
     # wait set in Python on every wakeup, which otherwise dominates CPU when high-rate
