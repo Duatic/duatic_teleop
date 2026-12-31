@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 # Copyright 2026 Duatic AG
 #
 # Redistribution and use in source and binary forms, with or without modification, are permitted provided that
@@ -22,6 +24,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 import os
+import threading
 import time
 
 import yaml
@@ -29,25 +32,30 @@ from ament_index_python.packages import get_package_share_directory
 from rclpy.node import Node
 from sensor_msgs.msg import Joy
 
-# A gamepad that is silent for this long counts as released.
-JOY_TIMEOUT_S = 0.3
-PROCESS_RATE_HZ = 100.0
-
 
 class GamepadNode(Node):
     """
-    Reads the gamepad and its deadman button. A mode derives from it and acts on them.
+    Reads the gamepad. What the input does is up to the derived node.
 
+    :ivar latest_joy_msg: Last received gamepad state, None before the first one.
+    :ivar latest_joy_time: When it was received, in seconds of ``time.monotonic()``.
+    :ivar joy_lock: Guards the two above.
+    :ivar deadman_active: Whether the deadman switch is held. Kept by the derived node.
     :ivar button_mapping: Joy button index of each function.
-    :ivar axis_mapping: Joy axis indices of the sticks and the triggers.
+    :ivar axis_mapping: Joy axis indices of the sticks and triggers.
     :ivar dpad_mapping: Joy indices of the D-pad and the component each direction focuses.
-    :ivar deadman_active: Whether the deadman button was held at the last processing step.
     """
 
     def __init__(self) -> None:
-        """Load the gamepad mapping and listen to joy. Nothing is processed before start()."""
+        """Load the gamepad mapping and subscribe to ``joy``."""
         super().__init__("gamepad_interface")
 
+        self.latest_joy_msg = None
+        self.latest_joy_time = 0.0
+        self.joy_lock = threading.Lock()
+        self.deadman_active = False
+
+        # Load gamepad mappings from YAML
         config_path = os.path.join(
             get_package_share_directory("duatic_teleop_gamepad"),
             "config",
@@ -55,61 +63,28 @@ class GamepadNode(Node):
         )
         with open(config_path) as file:
             config = yaml.safe_load(file)["gamepad_node"]["ros__parameters"]
+
+        # Load configurations
         self.button_mapping = config["button_mapping"]
         self.axis_mapping = config["axis_mapping"]
-        self.dpad_mapping = config["dpad_mapping"]
+        self.dpad_mapping = config.get("dpad_mapping", {})
+        self.get_logger().info(f"Loaded gamepad config: {self.button_mapping}, {self.axis_mapping}")
 
-        self.latest_joy_msg: Joy | None = None
-        self.joy_received_at = 0.0
-        self.deadman_active = False
         self.create_subscription(Joy, "joy", self.joy_callback, 10)
 
-    def start(self) -> None:
-        """Start processing the joy messages."""
-        self.create_timer(1.0 / PROCESS_RATE_HZ, self.process_joy_input)
+    def _button(self, msg, name, default=0):
+        """Safely read a mapped button value, returning default if out of range.
 
-    def joy_callback(self, msg: Joy) -> None:
+        Guards against gamepads that report fewer buttons than the config maps,
+        which would otherwise raise IndexError and kill the teleop callback.
         """
-        Keep the message for the next processing step.
+        idx = self.button_mapping.get(name)
+        if idx is None or idx >= len(msg.buttons):
+            return default
+        return msg.buttons[idx]
 
-        :param msg: Current gamepad state.
-        """
-        self.latest_joy_msg = msg
-        self.joy_received_at = time.monotonic()
-
-    def process_joy_input(self) -> None:
-        """Hand the latest joy message to the mode, once there is one."""
-        msg = self.latest_joy_msg
-        if msg is None:
-            return
-        # A gamepad that went silent no longer holds the deadman.
-        fresh = time.monotonic() - self.joy_received_at <= JOY_TIMEOUT_S
-        was_active = self.deadman_active
-        self.deadman_active = fresh and self.button(msg, "dead_man_switch") == 1
-        self.update(msg, self.deadman_active != was_active)
-
-    def button(self, msg: Joy, name: str) -> int:
-        """
-        Read a mapped button.
-
-        :param msg: Gamepad state.
-        :param name: Function of the button in ``button_mapping``.
-        :returns: 1 while it is pressed, else 0. 0 as well when the gamepad has no such button.
-        """
-        index = self.button_mapping.get(name)
-        if index is None or index >= len(msg.buttons):
-            return 0
-        return msg.buttons[index]
-
-    def update(self, msg: Joy, deadman_changed: bool) -> None:
-        """
-        Act on the gamepad state. Called at ``PROCESS_RATE_HZ``.
-
-        :param msg: Latest gamepad state, which may be old while the deadman is not held.
-        :param deadman_changed: Whether ``deadman_active`` changed since the last call.
-        """
-        raise NotImplementedError
-
-    def stop(self) -> None:
-        """Command standstill if the deadman is held. Called once before the node ends."""
-        raise NotImplementedError
+    def joy_callback(self, msg: Joy):
+        """Store latest joystick message."""
+        with self.joy_lock:
+            self.latest_joy_msg = msg
+            self.latest_joy_time = time.monotonic()

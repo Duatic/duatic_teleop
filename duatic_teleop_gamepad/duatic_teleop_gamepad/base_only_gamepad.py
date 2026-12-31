@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 # Copyright 2026 Duatic AG
 #
 # Redistribution and use in source and binary forms, with or without modification, are permitted provided that
@@ -21,34 +23,35 @@
 # NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-from sensor_msgs.msg import Joy
+import time
 
+from duatic_teleop_gamepad.controllers.platform_drive_controller import PlatformDriveController
 from duatic_teleop_gamepad.gamepad_node import GamepadNode
-from duatic_teleop_gamepad.platform_drive import PlatformDrive
+
+# A gamepad that is silent for this long counts as released.
+JOY_TIMEOUT_S = 0.3
 
 
-class ProdGamepad(GamepadNode):
-    """Turns joy messages into velocity commands for the mobile base and does nothing else."""
+class BaseOnlyGamepad(GamepadNode):
+    """Drives the mobile base and does nothing else. It never contacts controller_manager."""
 
     def __init__(self) -> None:
-        """Set up the base drive."""
+        """Set up the base drive and process the gamepad at 100 Hz."""
         super().__init__()
-        self.platform_drive = PlatformDrive(self, self.axis_mapping)
-        self.get_logger().info("Gamepad ready in prod mode: hold the deadman button to drive.")
+        self.platform_drive = PlatformDriveController(self, None, None)
+        self.create_timer(1.0 / 100.0, self.process_joy_input)
 
-    def update(self, msg: Joy, deadman_changed: bool) -> None:
-        """
-        Command the base while the deadman is held, and standstill once on press and release.
+    def process_joy_input(self) -> None:
+        """Drive the base while the deadman is held, and command standstill once on release."""
+        with self.joy_lock:
+            msg = self.latest_joy_msg
+            fresh = time.monotonic() - self.latest_joy_time < JOY_TIMEOUT_S
+        if msg is None:
+            return
 
-        :param msg: Latest gamepad state.
-        :param deadman_changed: Whether the deadman was just pressed or released.
-        """
-        if deadman_changed:
+        held = fresh and self._button(msg, "dead_man_switch") == 1
+        if held != self.deadman_active:
+            self.deadman_active = held
             self.platform_drive.reset()
-        if self.deadman_active:
+        if held:
             self.platform_drive.process_input(msg)
-
-    def stop(self) -> None:
-        """Command standstill if the deadman is held."""
-        if self.deadman_active:
-            self.platform_drive.reset()
